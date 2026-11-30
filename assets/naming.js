@@ -199,11 +199,35 @@ function containsNonLatinLetters(value) {
   return false;
 }
 
+function englishTitleDisplay(value, observedAcronyms = []) {
+  const text = typeof value === "string" ? value.normalize("NFC").replace(/\s+/g, " ").trim() : "";
+  const words = [...text.matchAll(/\p{L}[\p{L}\p{M}\p{N}]*(?:['’][\p{L}\p{M}\p{N}]+)*/gu)];
+  const wholeTitleUpper = /\p{Lu}/u.test(text) && !/\p{Ll}/u.test(text);
+  const acronyms = new Set((Array.isArray(observedAcronyms) ? observedAcronyms : [])
+    .filter(value => typeof value === "string").map(value => value.normalize("NFC")));
+  const small = new Set("a an the and but for or nor as at by from in into of off on onto over per to up via with vs".split(" "));
+  const roman = /^(?=[MDCLXVI]+$)M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$/;
+  return text.replace(/\p{L}[\p{L}\p{M}\p{N}]*(?:['’][\p{L}\p{M}\p{N}]+)*/gu, (word, offset) => {
+    // Exact observations protect casing, never repair a differently read token.
+    if (acronyms.has(word) || roman.test(word) || /\p{N}/u.test(word)
+        || !/^[\p{Script=Latin}\p{M}'’]+$/u.test(word)
+        || (!wholeTitleUpper && word === word.toUpperCase())
+        || (word !== word.toUpperCase() && /\p{Lu}/u.test(word.slice(1)))) return word;
+    const before = text.slice(0, offset), after = text.slice(offset + word.length);
+    const boundary = (offset === words[0]?.index && !/[\p{L}\p{N}]/u.test(before))
+      || (!/[\p{L}\p{N}]/u.test(after)) || /[:.!?—–][\s"'“”‘’(]*$/u.test(before);
+    const lower = word.toLowerCase();
+    return small.has(lower) && !boundary ? lower : lower[0].toUpperCase() + lower.slice(1);
+  });
+}
+
 function suggestedTitleValue(metadata) {
-  const original = cleanFilenamePart(metadata?.title_original);
-  const english = cleanFilenamePart(metadata?.title_english);
-  const originalFull = original ? joinMetadataParts(original, metadata?.subtitle_original) : "";
-  const englishFull = english ? joinMetadataParts(english, metadata?.subtitle_english) : "";
+  const englishDisplay = value => englishTitleDisplay(value, metadata?.title_acronyms);
+  const originalDisplay = metadata?.is_english === true ? englishDisplay : value => value;
+  const original = cleanFilenamePart(originalDisplay(metadata?.title_original));
+  const english = cleanFilenamePart(englishDisplay(metadata?.title_english));
+  const originalFull = original ? joinMetadataParts(original, originalDisplay(metadata?.subtitle_original)) : "";
+  const englishFull = english ? joinMetadataParts(english, englishDisplay(metadata?.subtitle_english)) : "";
   let title = containsNonLatinLetters(original) ? bracketedEquivalent(originalFull, englishFull) : originalFull || englishFull;
   // Work-volume designations remain part of the editable title suggestion.
   const volume = typeof metadata?.work_volume === "string" ? cleanFilenamePart(metadata.work_volume) : "";
