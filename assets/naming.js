@@ -202,7 +202,6 @@ function containsNonLatinLetters(value) {
 function englishTitleDisplay(value, observedAcronyms = []) {
   const text = typeof value === "string" ? value.normalize("NFC").replace(/\s+/g, " ").trim() : "";
   const words = [...text.matchAll(/\p{L}[\p{L}\p{M}\p{N}]*(?:['’][\p{L}\p{M}\p{N}]+)*/gu)];
-  const wholeTitleUpper = /\p{Lu}/u.test(text) && !/\p{Ll}/u.test(text);
   const acronyms = new Set((Array.isArray(observedAcronyms) ? observedAcronyms : [])
     .filter(value => typeof value === "string").map(value => value.normalize("NFC")));
   const small = new Set("a an the and but for or nor as at by from in into of off on onto over per to up via with vs".split(" "));
@@ -211,7 +210,6 @@ function englishTitleDisplay(value, observedAcronyms = []) {
     // Exact observations protect casing, never repair a differently read token.
     if (acronyms.has(word) || roman.test(word) || /\p{N}/u.test(word)
         || !/^[\p{Script=Latin}\p{M}'’]+$/u.test(word)
-        || (!wholeTitleUpper && word === word.toUpperCase())
         || (word !== word.toUpperCase() && /\p{Lu}/u.test(word.slice(1)))) return word;
     const before = text.slice(0, offset), after = text.slice(offset + word.length);
     const boundary = (offset === words[0]?.index && !/[\p{L}\p{N}]/u.test(before))
