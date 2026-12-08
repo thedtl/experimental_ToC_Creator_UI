@@ -80,9 +80,13 @@ function contributorName(contributor, invert = false) {
 }
 
 function joinContributorNames(contributors, invertFirst = true) {
-  const names = normalizeContributors(contributors)
+  const people = normalizeContributors(contributors);
+  const names = people
     .map((contributor, index) => contributorName(contributor, invertFirst && index === 0))
     .filter(Boolean);
+  if (names.length > 3 && people.every(person => person.role === "editor")) {
+    return `${names[0]}${invertFirst ? "," : ""} et al.`;
+  }
   if (names.length <= 1) return names[0] || "";
   if (names.length === 2) return invertFirst ? `${names[0]}, and ${names[1]}` : `${names[0]} and ${names[1]}`;
   return `${names.slice(0, -1).join(", ")}, and ${names[names.length - 1]}`;
@@ -230,7 +234,20 @@ function suggestedTitleValue(metadata) {
   let title = containsNonLatinLetters(original) ? bracketedEquivalent(originalFull, englishFull) : originalFull || englishFull;
   // Work-volume designations remain part of the editable title suggestion.
   const volume = typeof metadata?.work_volume === "string" ? cleanFilenamePart(metadata.work_volume) : "";
-  return appendObservedTitleDetail(title, volume);
+  for (const observed of [volume, metadata?.bible_commentary_volume]) {
+    if (typeof observed !== "string" || !observed) continue;
+    const rawVolume = cleanFilenamePart(observed), volumeDisplay = suggestedVolumeDisplay(observed);
+    if (!/^(?:volume|vol\.?)\s+\S/iu.test(rawVolume)) continue;
+    const literal = rawVolume.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+    // Replace only this observed designation, not title words or a different volume.
+    title = title.replace(new RegExp(`(^|[^\\p{L}\\p{N}\\p{M}])${literal}(?=$|[^\\p{L}\\p{N}\\p{M}])`, "giu"),
+      (_, boundary) => boundary + volumeDisplay);
+  }
+  return appendObservedTitleDetail(title, suggestedVolumeDisplay(volume));
+}
+
+function suggestedVolumeDisplay(value) {
+  return cleanFilenamePart(value).replace(/^(?:volume|vol\.?)\s+(?=\S)/iu, "vol. ");
 }
 
 function proseTitleDisplay(value, language, observedAcronyms = [], proseCapitals = null) {
@@ -433,7 +450,7 @@ export function defaultNamingMetadata(sourceFilename = "", observation = {}) {
     values.title = observedTitle; values.contributors = suggestedContributors(observation);
     values.edition = typeof observation.edition === "string" ? cleanFilenamePart(observation.edition) : "";
     values.commentarySeries = typeof observation.bible_commentary_series === "string" ? cleanFilenamePart(observation.bible_commentary_series) : "";
-    values.commentaryVolume = typeof observation.bible_commentary_volume === "string" ? cleanFilenamePart(observation.bible_commentary_volume) : "";
+    values.commentaryVolume = typeof observation.bible_commentary_volume === "string" ? suggestedVolumeDisplay(observation.bible_commentary_volume) : "";
     values.primarySourceTranslation = observation.primary_source_translation === true;
     values.namingSource = "title_page";
   }
