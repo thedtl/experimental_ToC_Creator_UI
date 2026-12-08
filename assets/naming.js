@@ -221,7 +221,8 @@ function englishTitleDisplay(value, observedAcronyms = []) {
 
 function suggestedTitleValue(metadata) {
   const englishDisplay = value => englishTitleDisplay(value, metadata?.title_acronyms);
-  const originalDisplay = metadata?.is_english === true ? englishDisplay : value => value;
+  const originalDisplay = metadata?.is_english === true ? englishDisplay
+    : value => proseTitleDisplay(value, metadata?.language, metadata?.title_acronyms, metadata?.title_prose_capitals);
   const original = cleanFilenamePart(originalDisplay(metadata?.title_original));
   const english = cleanFilenamePart(englishDisplay(metadata?.title_english));
   const originalFull = original ? joinMetadataParts(original, originalDisplay(metadata?.subtitle_original)) : "";
@@ -230,6 +231,31 @@ function suggestedTitleValue(metadata) {
   // Work-volume designations remain part of the editable title suggestion.
   const volume = typeof metadata?.work_volume === "string" ? cleanFilenamePart(metadata.work_volume) : "";
   return appendObservedTitleDetail(title, volume);
+}
+
+function proseTitleDisplay(value, language, observedAcronyms = [], proseCapitals = null) {
+  const text = typeof value === "string" ? value.normalize("NFC").replace(/\s+/g, " ").trim() : "";
+  // Legacy observations cannot establish proper names or language-specific noun casing.
+  if (!Array.isArray(proseCapitals) || typeof language !== "string" || !language.trim()
+      || /^(?:unknown|other|und)$/i.test(language.trim())) return text;
+  const locale = /^(?:tr|tur|turkish)$/i.test(language) ? "tr" : /^(?:az|aze|azerbaijani)$/i.test(language) ? "az" : "und";
+  const acronyms = new Set((Array.isArray(observedAcronyms) ? observedAcronyms : [])
+    .filter(word => typeof word === "string" && word === word.toLocaleUpperCase(locale)).map(word => word.normalize("NFC")));
+  const capitals = new Set(proseCapitals.filter(word => typeof word === "string").map(word => word.normalize("NFC")));
+  const roman = /^(?=[MDCLXVI]+$)M{0,3}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$/;
+  // Use only existing separators; do not infer a subtitle from typography or wording.
+  return text.split(/(:\s+)/).map((part, index) => {
+    if (index % 2) return part;
+    let first = true;
+    return part.replace(/\p{L}[\p{L}\p{M}]*/gu, (word, offset) => {
+      const initial = first;
+      first = false;
+      const lower = word.toLocaleLowerCase(locale);
+      if (acronyms.has(word) || (roman.test(word) && !/^['’]\p{L}/u.test(part.slice(offset + word.length)))
+          || (word !== word.toLocaleUpperCase(locale) && /\p{Lu}/u.test(word.slice(1)))) return word;
+      return initial || capitals.has(word) ? lower[0].toLocaleUpperCase(locale) + lower.slice(1) : lower;
+    });
+  }).join("");
 }
 
 function appendObservedTitleDetail(title, detail) {
