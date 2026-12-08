@@ -196,7 +196,7 @@
   </section>
 </main>
 <script type="module">
-  import { buildFilename, defaultNamingMetadata } from './assets/naming.js?v=filename-credits-20261208';
+  import { buildFilename, defaultNamingMetadata } from './assets/naming.js?v=metadata-casing-20261208';
   import { createPdfPreview } from './assets/pdf-preview.js';
   import { createApiClient } from './assets/api-client.js';
   const el = id => document.getElementById(id);
@@ -206,7 +206,7 @@
   const homeUrl = new URL('./', location.href);
   const reviewUrl = job => { const url = new URL(homeUrl); url.searchParams.set('job', job); return url.href; };
   let cropAbort = new AbortController(), viewAbort = new AbortController(), jobAbort = new AbortController(), cropUrls = [], openedUrls = [], pendingViews = new Set();
-  let polling, loadedReview, reviewData, sourcePreview, currentPage = 1, activeRow, currentJob, partialData, startingJob;
+  let polling, loadedReview, reviewData, sourcePreview, currentPage = 1, activeRow, currentJob, partialData, startingJob, startFailure;
   let transfer, browserCopyUrl, pendingDeletion, deletedJob, deleting = false;
   let draftRows = [], savedBookmarkJson = '[]', savingBookmarks = false, draggedRow, leavingConfirmed = false;
   function bookmarkFields(rows) {
@@ -344,7 +344,7 @@
   function resetReview() {
     jobAbort.abort(); jobAbort = new AbortController();
     pdfPreview.destroy();
-    clearTimeout(polling); currentJob = loadedReview = reviewData = sourcePreview = partialData = activeRow = startingJob = null;
+    clearTimeout(polling); currentJob = loadedReview = reviewData = sourcePreview = partialData = activeRow = startingJob = startFailure = null;
     draftRows = []; savedBookmarkJson = '[]'; currentPage = 1; draggedRow = null;
     el('pdf-holder').replaceChildren(); el('bookmark-list').replaceChildren(); el('unmapped-list').replaceChildren(); el('unmapped-section').hidden = true; el('contributors').replaceChildren();
     for (const id of ['book-name', 'review-summary', 'review-note', 'filename-preview']) el(id).textContent = '';
@@ -706,6 +706,7 @@
       currentJob = job; partialData = data;
       el('chapter-request-book').checked = data.chapter_request_book === true;
       if (data.state !== 'ready' && startingJob === job) startingJob = null;
+      if (!['ready', 'uploading'].includes(data.state) && startFailure?.job === job) startFailure = null;
       el('start-job').hidden = data.state !== 'ready';
       el('start-job').disabled = startingJob === job;
       el('workspace').hidden = false; el('partial-links').hidden = inProgress || (!data.report_url && !data.download_url);
@@ -718,16 +719,25 @@
           catch (error) { if (!signal.aborted && job === currentJob) el('partial-links').hidden = false; throw error; }
         }
       }
-      else { displaySourcePreview(data); message((data.filename ? 'Book: ' + data.filename + '\n' : '') + (data.message || data.state), ['failed', 'interrupted'].includes(data.state)); }
+      else {
+        displaySourcePreview(data);
+        const startMessage = startFailure?.job === job ? startFailure.message : '';
+        message((data.filename ? 'Book: ' + data.filename + '\n' : '') + (startMessage || data.message || data.state),
+          !!startMessage || ['failed', 'interrupted'].includes(data.state));
+      }
       if (signal.aborted || job !== currentJob) return;
-      if (inProgress) polling = setTimeout(() => poll(job), 5000); else inputBusy(false);
-      if (data.state === 'ready') inputBusy(false);
+      inputBusy(inProgress);
+      if (inProgress) polling = setTimeout(() => poll(job), 5000);
       return data;
-    } catch (error) { if (!signal.aborted && job === currentJob) { message(error.message, true); inputBusy(false); } }
+    } catch (error) { if (!signal.aborted && job === currentJob) {
+      if (!partialData && !startingJob && [404, 410].includes(error.status)) showNewBookForm();
+      else inputBusy(!!startingJob || !partialData || ['ready', 'queued', 'running', 'uploading'].includes(partialData.state));
+      message(error.message, true);
+    } }
   }
   async function startAndWatch(job) {
     if (startingJob === job) return;
-    startingJob = job; el('start-job').disabled = true;
+    startFailure = null; startingJob = job; el('start-job').disabled = true;
     history.replaceState(null, '', reviewUrl(job)); currentJob = job; inputBusy(true);
     const processing = api('/api/jobs/' + job + '/start', { method: 'POST' });
     processing.then(() => {
@@ -736,10 +746,11 @@
     }, async error => {
       if (currentJob !== job) return;
       startingJob = null;
+      const failure = startFailure = { job, message: error.message + ' Processing is not confirmed. Keep this job link and check its status before starting again.' };
       const data = await poll(job);
-      if (currentJob === job && (!data || data.state === 'ready' || data.state === 'uploading')) {
-        message(error.message + ' Processing is not confirmed. Keep this job link and check its status before starting again.', true);
-        inputBusy(false);
+      if (currentJob === job && startFailure === failure && (!data || data.state === 'ready' || data.state === 'uploading')) {
+        message(failure.message, true);
+        inputBusy(true);
       }
     });
     await poll(job);
@@ -747,7 +758,7 @@
   async function ready() {
     el('login').hidden = true; el('upload').hidden = el('import').hidden = el('file-upload-option').hidden = false; el('workspace').hidden = false; el('account-actions').hidden = false; message('');
     el('chapter-request-option').hidden = false;
-    const job = new URLSearchParams(location.search).get('job'); if (job && /^[0-9a-f]{32}$/.test(job)) { currentJob = job; message('Loading your book…'); await poll(job); }
+    const job = new URLSearchParams(location.search).get('job'); if (job && /^[0-9a-f]{32}$/.test(job)) { currentJob = job; inputBusy(true); message('Loading your book…'); await poll(job); }
   }
   el('login').addEventListener('submit', async event => {
     event.preventDefault();
@@ -784,7 +795,8 @@
   el('retry-delete').addEventListener('click', deleteDownloadedJob);
   el('start-job').addEventListener('click', () => startAndWatch(currentJob));
   el('import').addEventListener('submit', async event => {
-    event.preventDefault(); clearTimeout(polling); releaseBrowserCopy(); inputBusy(true);
+    event.preventDefault(); if (el('import-submit').disabled) return;
+    clearTimeout(polling); releaseBrowserCopy(); inputBusy(true);
     el('progress').hidden = el('partial-links').hidden = true;
     message('Importing your PDF from Dropbox and processing it in Google Cloud… Keep this page open.');
     try {
@@ -807,7 +819,8 @@
   el('next-page').addEventListener('click', () => showPage(currentPage + 1));
   el('page-navigation').addEventListener('submit', event => { event.preventDefault(); const page = Number(el('page-number').value); if (Number.isInteger(page) && page >= 1 && page <= (reviewData || sourcePreview)?.page_count) showPage(page); else el('page-number').value = currentPage; });
   el('upload').addEventListener('submit', async event => {
-    event.preventDefault(); clearTimeout(polling); releaseBrowserCopy();
+    event.preventDefault(); if (el('submit').disabled) return;
+    clearTimeout(polling); releaseBrowserCopy();
     const file = el('pdf').files[0];
     if (!file || file.size > 512 * 1024 * 1024) { message('Choose a PDF no larger than 512 MiB.', true); return; }
     inputBusy(true); el('progress').hidden = false; el('partial-links').hidden = true;
