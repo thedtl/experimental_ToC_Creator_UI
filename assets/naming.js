@@ -22,10 +22,11 @@ const CONTRIBUTOR_ROLES = {
 };
 const CONTRIBUTOR_ROLE_ORDER = ["author", "editor", "compiler", "translator"];
 
-function cleanFilenamePart(value) {
+function cleanFilenamePart(value, colon = " ") {
   return (value || "")
     .normalize("NFC")
-    .replace(/[\\/:*?"<>|]+/g, " ")
+    .replace(/[\\/*?"<>|]+/g, " ")
+    .replace(/:/g, colon)
     .replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -133,7 +134,11 @@ function extractFilenameIdentifiers(value) {
     sourceCodes.push(code); return " ";
   });
 
-  text = text.replace(/\b(?:oclc|ocn)\b[\s:_-]*(\d{6,})\b/gi, (match, id) => {
+  // Electronic holdings may prefix the catalog number with a separate lowercase
+  // "e". Consume it with its identifier, never from a scanned title or an edit.
+  text = text.replace(/(^|[\s_-])(?:ebook[\s_-]+)?(e)\.?(?=[\s_-]+(?:(?:oclc|ocn)(?:[\s_-]+number)?|mms[\s_-]*id)?[\s:#_-]*\d{6,}\b)/gi,
+    (match, separator, marker) => marker === "e" ? separator : match);
+  text = text.replace(/\b(?:oclc|ocn)(?:[\s_-]+number)?[\s:#_-]*(\d{6,})\b/gi, (match, id) => {
     if (!oclc) oclc = id;
     return " ";
   });
@@ -176,11 +181,9 @@ function extractFilenameIdentifiers(value) {
   };
 }
 
-function joinMetadataParts(...parts) {
-  return parts
-    .map((part) => cleanFilenamePart(part))
-    .filter(Boolean)
-    .join(": ");
+function joinMetadataParts(title, subtitle) {
+  const detail = cleanFilenamePart(subtitle, ":").replace(/^[:∶]\s*/u, "");
+  return detail ? title.replace(/\s*[:∶]$/u, "") + ": " + detail : title;
 }
 
 function equivalentText(a, b) {
@@ -188,9 +191,7 @@ function equivalentText(a, b) {
   return normalize(a) && normalize(a) === normalize(b);
 }
 
-function bracketedEquivalent(original, equivalent) {
-  const base = cleanFilenamePart(original);
-  const bracket = cleanFilenamePart(equivalent);
+function bracketedEquivalent(base, bracket) {
   if (!base) return bracket;
   if (!bracket || equivalentText(base, bracket)) return base;
   return `${base} [${bracket}]`;
@@ -227,8 +228,8 @@ function suggestedTitleValue(metadata) {
   const englishDisplay = value => englishTitleDisplay(value, metadata?.title_acronyms);
   const originalDisplay = metadata?.is_english === true ? englishDisplay
     : value => proseTitleDisplay(value, metadata?.language, metadata?.title_acronyms, metadata?.title_prose_capitals);
-  const original = cleanFilenamePart(originalDisplay(metadata?.title_original));
-  const english = cleanFilenamePart(englishDisplay(metadata?.title_english));
+  const original = cleanFilenamePart(originalDisplay(metadata?.title_original), ":");
+  const english = cleanFilenamePart(englishDisplay(metadata?.title_english), ":");
   const originalFull = original ? joinMetadataParts(original, originalDisplay(metadata?.subtitle_original)) : "";
   const englishFull = english ? joinMetadataParts(english, englishDisplay(metadata?.subtitle_english)) : "";
   let title = containsNonLatinLetters(original) ? bracketedEquivalent(originalFull, englishFull) : originalFull || englishFull;
@@ -304,27 +305,6 @@ function appendObservedTitleDetail(title, detail) {
   return `${title}${/[.!?。！？]$/u.test(title) ? " " : ". "}${detail}`;
 }
 
-function suggestedAuthorDisplay(metadata) {
-  const original = cleanFilenamePart(metadata?.author_original);
-  const romanized = cleanFilenamePart(metadata?.author_romanized);
-  const westernName = joinMetadataParts(metadata?.author_first, metadata?.author_last).replace(/: /g, " ");
-  if (containsNonLatinLetters(original)) return bracketedEquivalent(original, romanized);
-  return original || westernName || romanized;
-}
-
-function metadataCreatorRoleIsContributor(metadata) {
-  const role = cleanFilenamePart(metadata?.creator_role).toLowerCase();
-  return !role || ["author", "editor", "compiler"].includes(role);
-}
-
-function contributorRoleFromMetadata(metadata) {
-  const role = cleanFilenamePart(metadata?.creator_role).toLowerCase();
-  if (role.includes("edit")) return "editor";
-  if (role.includes("compil")) return "compiler";
-  if (!role || role.includes("author")) return "author";
-  return "";
-}
-
 function contributorRoleFromMetadataContributor(contributor) {
   const role = cleanFilenamePart(contributor?.role).toLowerCase();
   if (role === "translator") return "translator";
@@ -334,42 +314,26 @@ function contributorRoleFromMetadataContributor(contributor) {
   return "";
 }
 
-function suggestedNameParts(original, first, last, fallback) {
-  // A whole-name fallback is not evidence of a missing surname. A duplicated
-  // split may use the observed whole name once; raw fields and manual edits stay intact.
-  if (original && original === first && original === last) return { last: original, first: "" };
-  if (first || last) return { last, first };
-  return { last: fallback, first: "" };
-}
-
-function suggestedContributor(metadata) {
-  const role = contributorRoleFromMetadata(metadata);
-  if (!role) return null;
-  if (metadata.is_english === false) {
-    return { role, last: suggestedAuthorDisplay(metadata), first: "" };
-  }
-  return { role, ...suggestedNameParts(cleanFilenamePart(metadata.author_original),
-    cleanFilenamePart(metadata.author_first), cleanFilenamePart(metadata.author_last),
-    suggestedAuthorDisplay(metadata)) };
-}
-
-function suggestedContributorFromMetadataContributor(contributor, metadata) {
+function suggestedContributor(contributor) {
   const role = contributorRoleFromMetadataContributor(contributor);
   if (!role) return null;
   const original = cleanFilenamePart(contributor?.name_original);
   const romanized = cleanFilenamePart(contributor?.name_romanized);
   const first = cleanFilenamePart(contributor?.first);
   const last = cleanFilenamePart(contributor?.last);
-  if (metadata?.is_english === false && containsNonLatinLetters(original)) {
+  if (containsNonLatinLetters(original)) {
     return { role, last: bracketedEquivalent(original, romanized), first: "" };
   }
-  return { role, ...suggestedNameParts(original, first, last, original || romanized) };
+  // Invert only an observed split. A lone component must not erase the full
+  // credit or turn an unsplit name into a guessed surname.
+  if (first && last && !(original === first && original === last)) return { role, first, last };
+  return { role, last: original || romanized || last || first, first: "" };
 }
 
 function suggestedContributors(metadata) {
   const contributors = Array.isArray(metadata?.contributors)
     ? metadata.contributors
-      .map((contributor) => suggestedContributorFromMetadataContributor(contributor, metadata))
+      .map(suggestedContributor)
       .filter(Boolean)
       .filter((contributor) => cleanFilenamePart(contributor.last) || cleanFilenamePart(contributor.first))
     : [];
@@ -380,8 +344,10 @@ function suggestedContributors(metadata) {
   const compilerContributors = contributors.filter((contributor) => contributor.role === "compiler");
   if (compilerContributors.length) return [...compilerContributors, ...translators];
 
-  const legacyContributor = suggestedContributor(metadata);
-  if (!legacyContributor) return translators;
+  const legacyContributor = suggestedContributor({role: metadata.creator_role,
+    name_original: metadata.author_original, name_romanized: metadata.author_romanized,
+    first: metadata.author_first, last: metadata.author_last});
+  if (!legacyContributor || legacyContributor.role === "translator") return translators;
   return cleanFilenamePart(legacyContributor.last) || cleanFilenamePart(legacyContributor.first)
     ? [legacyContributor, ...translators]
     : translators;
@@ -433,8 +399,10 @@ function buildOutputFilename() {
   const volume = cleanFilenamePart(values.commentaryVolume);
   // Keep commentary fields through title edits; never parse 40B as a number.
   // An orphan volume cannot identify a series. Users can clear either field.
+  // Finder disallows ASCII colons. Keep the editable title intact and use
+  // U+2236 only when producing the filename for preview and download.
   const title = appendObservedTitleDetail(
-    appendObservedTitleDetail(cleanFilenamePart(els.title.value) || "Untitled", cleanFilenamePart(values.edition)),
+    appendObservedTitleDetail(cleanFilenamePart(els.title.value, "∶") || "Untitled", cleanFilenamePart(values.edition)),
     series ? [series, volume].filter(Boolean).join(", ") : "");
   const mmsId = normalizeIdentifier(els.mmsId.value);
   const oclc = cleanFilenamePart(els.oclc.value);

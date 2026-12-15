@@ -155,7 +155,8 @@
       </header>
       <p id="download-note" class="small muted">Download PDF uses your browser's normal download and keeps the full suggested name, including Korean and English. It holds a complete browser copy; for very large PDFs, Save directly to disk uses less memory, but its Mac save dialog may reject long names. After a normal download, click “I've saved it — delete server copies” to return to the URL screen. Direct saving deletes server copies and returns there once the file is written. Previewing never deletes anything.</p>
       <details id="naming-panel" class="naming">
-        <summary>Download name & metadata<span id="filename-preview" aria-live="polite"></span></summary>
+        <summary>Download name & metadata<span id="filename-preview" aria-live="polite"></span>
+          <span id="missing-credit" class="flag-reason" hidden>No author, editor or compiler listed. Open here to add one if needed.</span></summary>
         <form id="naming-form" class="naming-fields">
           <label class="wide" for="name-title">Title & subtitle<input id="name-title" type="text" autocomplete="off"></label>
           <label for="name-edition">Edition<input id="name-edition" type="text" autocomplete="off" placeholder="e.g. 2nd ed. or Revised edition"></label>
@@ -169,7 +170,7 @@
           <label for="name-mms">MMS ID<input id="name-mms" type="text" inputmode="numeric" autocomplete="off"></label>
           <label for="name-oclc">OCLC number<input id="name-oclc" type="text" inputmode="numeric" autocomplete="off"></label>
           <label for="name-source">Source code<input id="name-source" type="text" autocomplete="off"></label>
-          <p id="naming-note" class="wide small muted">Uses the live filename rules, with Chicago translator credits for translated primary-source editions only. These edits change the download name only, not the PDF or its bookmarks. Check suggested metadata before downloading.</p>
+          <p id="naming-note" class="wide small muted"></p>
         </form>
       </details>
       <div class="review-layout">
@@ -196,7 +197,7 @@
   </section>
 </main>
 <script type="module">
-  import { buildFilename, defaultNamingMetadata } from './assets/naming.js?v=metadata-casing-20261208';
+  import { buildFilename, defaultNamingMetadata } from './assets/naming.js?v=contributor-names-20261215';
   import { createPdfPreview } from './assets/pdf-preview.js';
   import { createApiClient } from './assets/api-client.js';
   const el = id => document.getElementById(id);
@@ -325,7 +326,10 @@
   }
   function updateFilename() {
     if (!reviewData) return;
-    const name = buildFilename(namingValues()); el('filename-preview').textContent = name;
+    const values = namingValues();
+    el('filename-preview').textContent = buildFilename(values);
+    el('missing-credit').hidden = values.contributors.some(person =>
+      person.role !== 'translator' && (person.first.trim() || person.last.trim()));
     const target = localUrl(reviewData.download_url); if (!target) { el('download').hidden = el('direct-download').hidden = true; return; }
     el('download').hidden = false; el('direct-download').hidden = typeof window.showSaveFilePicker !== 'function'; fitReviewLayout();
   }
@@ -485,7 +489,7 @@
     const values = defaultNamingMetadata(data.filename || status.filename || '', data.metadata || {});
     el('naming-note').textContent = (values.namingSource === 'source_filename'
       ? 'Title-page metadata was unavailable. This name comes from the source filename; check it before downloading. '
-      : 'Uses the live filename rules, with Chicago translator credits for translated primary-source editions only. ') + 'These edits change the download name only, not the PDF or its bookmarks.';
+      : 'Enter given names and surnames separately. The first contributor appears surname first. ') + 'These edits change the download name only.';
     el('name-title').value = values.title || ''; el('name-mms').value = values.mmsId || ''; el('name-oclc').value = values.oclc || ''; el('name-source').value = values.sourceCode || '';
     el('name-edition').value = values.edition || '';
     el('name-commentary-series').value = values.commentarySeries || ''; el('name-commentary-volume').value = values.commentaryVolume || '';
