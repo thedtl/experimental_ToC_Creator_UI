@@ -81,11 +81,10 @@ function contributorName(contributor, invert = false) {
 }
 
 function joinContributorNames(contributors, invertFirst = true) {
-  const people = normalizeContributors(contributors);
-  const names = people
+  const names = normalizeContributors(contributors)
     .map((contributor, index) => contributorName(contributor, invertFirst && index === 0))
     .filter(Boolean);
-  if (names.length > 3 && people.every(person => person.role === "editor")) {
+  if (names.length > 3) {
     return `${names[0]}${invertFirst ? "," : ""} et al.`;
   }
   if (names.length <= 1) return names[0] || "";
