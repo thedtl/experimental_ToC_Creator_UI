@@ -4,8 +4,8 @@
  * Observed 2026-09-05; complete live asset SHA-256:
  * 285436b395e6f022c8de42b6dd1f1ac0ffc1630d64bcff32a82669be8fd2d3c2
  *
- * buildFilename({title, contributors:[{role,last,first}], mmsId, oclc, sourceCode})
- * binds ordinary values instead of the live form. The filename formatter,
+ * buildFilename renders all fields. downloadFilename fits the browser name.
+ * The filename formatter,
  * contributor credits, sanitization, ID extraction and metadata suggestions
  * retain the live convention, including observed titles and subtitles.
  * Confirmed primary-source translations add
@@ -356,15 +356,23 @@ function metadataHasVisibleEvidence(metadata) {
   const page = Number(metadata?.evidence_page);
   return Number.isFinite(page) && page > 0 && cleanFilenamePart(metadata?.evidence).length >= 8;
 }
-/** Bind the existing form-oriented formatter to supplied values, without reformatting it. */
-export function buildFilename(values = {}) {
-  const els = Object.fromEntries(["title", "mmsId", "oclc", "sourceCode"]
-    .map((field) => [field, {value: values[field] || ""}]));
-  const getContributorsFromForm = () => normalizeContributors(values.contributors || [])
-    .filter((person) => person.role !== "translator" || values.primarySourceTranslation === true);
 
-function buildContributorCredits() {
-  const contributors = getContributorsFromForm();
+const BOOKMARK_SUFFIX = " [Bookmarked].pdf";
+// Chrome on macOS reserves ".crdownload" against a 255-byte component limit.
+const DOWNLOAD_BYTES = 255 - ".crdownload".length;
+const encoder = new TextEncoder();
+const bytes = text => encoder.encode(text).length;
+
+function catalogLabel(values) {
+  const mmsId = normalizeIdentifier(values.mmsId);
+  const oclc = cleanFilenamePart(values.oclc);
+  const sourceCode = normalizeSourceCode(values.sourceCode);
+  return [mmsId && `MMS ID ${mmsId}`, oclc && `OCLC ${oclc}`, sourceCode].filter(Boolean).join(", ");
+}
+
+function buildContributorCredits(values) {
+  const contributors = normalizeContributors(values.contributors || [])
+    .filter((person) => person.role !== "translator" || values.primarySourceTranslation === true);
   const byRole = CONTRIBUTOR_ROLE_ORDER.reduce((groups, role) => {
     groups[role] = contributors.filter((contributor) => contributor.role === role);
     return groups;
@@ -392,8 +400,9 @@ function buildContributorCredits() {
   };
 }
 
-function buildOutputFilename() {
-  const contributorCredits = buildContributorCredits();
+/** Preserve the full editable suggestion independently of the save target. */
+export function buildFilename(values = {}) {
+  const contributorCredits = buildContributorCredits(values);
   const series = cleanFilenamePart(values.commentarySeries);
   const volume = cleanFilenamePart(values.commentaryVolume);
   // Keep commentary fields through title edits; never parse 40B as a number.
@@ -401,28 +410,76 @@ function buildOutputFilename() {
   // Finder disallows ASCII colons. Keep the editable title intact and use
   // U+2236 only when producing the filename for preview and download.
   const title = appendObservedTitleDetail(
-    appendObservedTitleDetail(cleanFilenamePart(els.title.value, "∶") || "Untitled", cleanFilenamePart(values.edition)),
+    appendObservedTitleDetail(cleanFilenamePart(values.title, "∶") || "Untitled", cleanFilenamePart(values.edition)),
     series ? [series, volume].filter(Boolean).join(", ") : "");
-  const mmsId = normalizeIdentifier(els.mmsId.value);
-  const oclc = cleanFilenamePart(els.oclc.value);
-  const sourceCode = normalizeSourceCode(els.sourceCode.value);
-  const identifiers = [];
-  if (mmsId) identifiers.push(`MMS ID ${mmsId}`);
-  if (oclc) identifiers.push(`OCLC ${oclc}`);
-  if (sourceCode) identifiers.push(sourceCode);
   const pieces = [
     contributorCredits.primary,
     title,
     ...contributorCredits.afterTitle,
-    identifiers.join(", "),
+    catalogLabel(values),
   ].filter(Boolean);
   let base = pieces.join(". ").replace(/\.\s*\./g, ".").trim();
   base = base.replace(/\s+\./g, ".").replace(/\s+/g, " ");
 
-  return `${values.chapterRequestBook === true && !base.startsWith("∗") ? "∗" : ""}${base} [Bookmarked].pdf`;
+  return `${values.chapterRequestBook === true && !base.startsWith("∗") ? "∗" : ""}${base}${BOOKMARK_SUFFIX}`;
 }
 
-  return buildOutputFilename();
+function shorten(text, budget) {
+  let room = budget - bytes("…"), prefix = "";
+  const segments = new Intl.Segmenter(undefined, {granularity: "grapheme"}).segment(text);
+  for (const {segment} of segments) {
+    room -= bytes(segment);
+    if (room < 0) break;
+    prefix += segment;
+  }
+  return prefix.trimEnd() ? prefix.trimEnd() + "…" : "";
+}
+
+/** One name for the preview, normal downloads, direct saves and partial PDFs. */
+export function downloadFilename(values, metadata) {
+  let name = buildFilename(values);
+  if (bytes(name) <= DOWNLOAD_BYTES) return {name};
+
+  // Only omit subtitles known from the scan. Never parse punctuation in an edit.
+  let title = values.title, volume = "";
+  if (metadata && title && title === suggestedTitleValue(metadata)) {
+    volume = suggestedVolumeDisplay(metadata.work_volume, metadata.metadata_acronyms?.work_volume);
+    const main = {...metadata};
+    for (const field of ["subtitle_english", "subtitle_original", "title_english"]) {
+      if (!metadata[field]) continue;
+      main[field] = "";
+      const next = suggestedTitleValue(main);
+      if (!next || next === title) continue;
+      if (field === "title_english") {
+        const english = englishTitleDisplay(metadata.title_english, metadata.title_acronyms);
+        const short = shorten(english, bytes(english) + DOWNLOAD_BYTES - bytes(name));
+        if (short && title.includes(`[${english}]`)) {
+          const candidate = buildFilename({...values, title: title.replace(`[${english}]`, () => `[${short}]`)});
+          if (bytes(candidate) <= DOWNLOAD_BYTES) return {name: candidate, shortened: true};
+        }
+      }
+      title = next;
+      name = buildFilename({...values, title});
+      if (bytes(name) <= DOWNLOAD_BYTES) return {name, shortened: true};
+    }
+  }
+
+  // If we must shorten a main title or another credit, show the exact result
+  // before saving. Never slice an identifier or the folder automation marker.
+  const cleaned = cleanFilenamePart(title, "∶");
+  const volumeBytes = volume ? bytes(". " + volume) : 0;
+  const short = shorten(cleaned, bytes(cleaned) + DOWNLOAD_BYTES - bytes(name) - volumeBytes);
+  if (short) {
+    const candidate = buildFilename({...values, title: appendObservedTitleDetail(short, volume)});
+    if (bytes(candidate) <= DOWNLOAD_BYTES) return {name: candidate, shortened: true, confirm: true};
+  }
+  const ids = catalogLabel(values);
+  const end = (ids ? ". " + ids : "") + BOOKMARK_SUFFIX;
+  const marker = name.startsWith("∗") ? "∗" : "";
+  const description = shorten(name.slice(marker.length, -end.length), DOWNLOAD_BYTES - bytes(marker + end));
+  const fallback = marker + (description ? description + (ids ? ". " : "") : "") + ids + BOOKMARK_SUFFIX;
+  if (bytes(fallback) > DOWNLOAD_BYTES) return {error: "The identifiers alone are too long. Check the MMS ID, OCLC number and source code before saving."};
+  return {name: fallback, shortened: true, confirm: true};
 }
 
 /** Match live automatic suggestions; user edits are applied by the review form afterward. */

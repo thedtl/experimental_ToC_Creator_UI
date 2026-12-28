@@ -153,9 +153,10 @@
       <header class="review-heading">
         <div><h1 id="review-title">Review your bookmarks</h1><p id="book-name"></p><p id="review-summary"></p></div><div class="actions"><button id="download" type="button" hidden>Download PDF</button><button id="direct-download" type="button" class="secondary" hidden>Save directly to disk</button></div>
       </header>
-      <p id="download-note" class="small muted">Download PDF uses your browser's normal download and keeps the full suggested name, including Korean and English. It holds a complete browser copy; for very large PDFs, Save directly to disk uses less memory, but its Mac save dialog may reject long names. After a normal download, click “I've saved it — delete server copies” to return to the URL screen. Direct saving deletes server copies and returns there once the file is written. Previewing never deletes anything.</p>
+      <p id="download-note" class="small muted">After a normal download, click “I've saved it — delete server copies” to return to the URL screen. Save directly to disk uses less memory and deletes server copies once the file is written. Previewing never deletes anything.</p>
       <details id="naming-panel" class="naming">
         <summary>Download name & metadata<span id="filename-preview" aria-live="polite"></span>
+          <span id="filename-shortened" class="small muted" hidden>Shortened to keep the identifiers and [Bookmarked].pdf. Your full metadata is still editable.</span>
           <span id="missing-credit" class="flag-reason" hidden>No author, editor or compiler listed. Open here to add one if needed.</span></summary>
         <form id="naming-form" class="naming-fields">
           <label class="wide" for="name-title">Title & subtitle<input id="name-title" type="text" autocomplete="off"></label>
@@ -197,7 +198,7 @@
   </section>
 </main>
 <script type="module">
-  import { buildFilename, defaultNamingMetadata } from './assets/naming.js?v=contributor-etal-20261217';
+  import { downloadFilename, defaultNamingMetadata } from './assets/naming.js?v=protected-bookmarked-suffix';
   import { createPdfPreview } from './assets/pdf-preview.js';
   import { createApiClient } from './assets/api-client.js';
   const el = id => document.getElementById(id);
@@ -327,7 +328,9 @@
   function updateFilename() {
     if (!reviewData) return;
     const values = namingValues();
-    el('filename-preview').textContent = buildFilename(values);
+    const suggestion = downloadFilename(values, reviewData.metadata);
+    el('filename-preview').textContent = suggestion.error || suggestion.name;
+    el('filename-shortened').hidden = !suggestion.shortened;
     el('missing-credit').hidden = values.contributors.some(person =>
       person.role !== 'translator' && (person.first.trim() || person.last.trim()));
     const target = localUrl(reviewData.download_url); if (!target) { el('download').hidden = el('direct-download').hidden = true; return; }
@@ -414,8 +417,10 @@
     const data = reviewData || partialData, job = loadedReview || currentJob;
     const target = localUrl(data && data.download_url);
     if (!target || !job) { message('No available PDF to download.', true); return; }
-    const name = buildFilename(reviewData ? namingValues() : {
-      ...defaultNamingMetadata(data.filename || '', data.metadata || {}), chapterRequestBook: data.chapter_request_book === true });
+    const { name, error, confirm } = downloadFilename(reviewData ? namingValues() : {
+      ...defaultNamingMetadata(data.filename || '', data.metadata || {}), chapterRequestBook: data.chapter_request_book === true }, data.metadata);
+    if (error) { message(error, true); return; }
+    if (confirm && !window.confirm('The full name is too long. Save with this shorter filename?\n\n' + name)) return;
     const expectedGeneration = data.pdf_generation ? String(data.pdf_generation) : null;
     const url = new URL(target); url.searchParams.delete('inline'); url.searchParams.delete('download_name');
     if (expectedGeneration) url.searchParams.set('generation', expectedGeneration);
